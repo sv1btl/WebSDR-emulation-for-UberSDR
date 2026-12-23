@@ -27,7 +27,7 @@ window.STATION = {
   // script copies it here). Used for the dB scale of the spectrum.
   waterfallCalibration: 12,
 
-  // ── RADE (buttons RADEL / RADEU) ─────────────────────────────────────────────
+  // ── RADE (buttons RADE1 / RADE2) ─────────────────────────────────────────────
   // RADE is decoded by UberSDR's main web server (its "freedv" extension), which the
   // listener's browser contacts directly. Its address as your visitors reach it, e.g.
   // 'https://yourcall.tunnel.ubersdr.org' or 'http://your.host:8080'. Leave '' for

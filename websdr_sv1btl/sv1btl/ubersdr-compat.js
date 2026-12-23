@@ -1,5 +1,5 @@
 // ubersdr-compat.js — lets the RW3PS WebSDR layout run on UberSDR.
-// SV1BTL WebSDR layout for UberSDR (websdr_sv1btl), version 6.0.0 (2026-11-21) — the version of
+// SV1BTL WebSDR layout for UberSDR (websdr_sv1btl), version 7.0 (2026-12-23) — the version of
 // this layout, not of UberSDR.
 //
 // The RW3PS websdr-base.js was written for PA3FWM's original sound client (with
@@ -913,7 +913,12 @@
     setInterval(poll, CHAT_POLL_MS);
   });
 
-  // ── RADE V1 (FreeDV) — buttons RADEL / RADEU in the Mode row ────────────────
+  // ── RADE V1 and V2 (FreeDV) — buttons RADE1 / RADE2 in the Mode row ─────────
+  // The server's decoder (freedv-ka9q 3.0.0, UberSDR of 2026-12-23) listens for both
+  // versions at once and plays the one it hears; it does not say which one it is.
+  // Sideband: V2 (FreeDV 3) is USB on every band; V1 is LSB below 10 MHz except 60 m.
+  // So RADE2 is always USB; RADE1 starts on V1's usual sideband, a second press takes the
+  // other one, a third switches it off.
   // UberSDR decodes RADE on the server: its "freedv" audio extension runs the
   // freedv-ka9q decoder on a listener's audio and sends the decoded voice back as
   // Opus frames over the DX-cluster websocket. It can only be attached to a session
@@ -930,7 +935,7 @@
   // The main server's address: window.UBERSDR_MAIN_URL (set in websdr-head.html),
   // else the same host on port 8080. It needs server.enable_cors: true.
   var RADE_SIG_TIMEOUT_MS = 1500;          // "decoding" shown until frames stop this long
-  var rade = { side: null, uuid: null, ws: null, dx: null, dec: null, decSR: 0, decCh: 0,
+  var rade = { side: null, ver: 1, uuid: null, ws: null, dx: null, dec: null, decSR: 0, decCh: 0,
                next: 0, frames: 0, busy: Promise.resolve(), sigTimer: null, pingTimer: null,
                tuneTimer: null, retryTimer: null, gen: 0, lastErr: '' };
 
@@ -948,15 +953,28 @@
     return h.slice(0, 4).join('') + '-' + h.slice(4, 6).join('') + '-' + h.slice(6, 8).join('') + '-' +
            h.slice(8, 10).join('') + '-' + h.slice(10).join('');
   }
+  // One session id for this page's RADE, IQ and DRM (only one runs at a time). UberSDR
+  // counts ids per IP address (server.max_sessions_ip): with a new id for each press the
+  // old session, still closing, counted as one more listener and the new one was refused.
+  var mainUUID = null;
+  function radeSessionId() { return mainUUID || (mainUUID = radeUUID()); }
+  // Refused for too many listeners on this IP address: true = worth another try, as a
+  // session just closed (this page reloaded, another tab) may still be counted
+  var IP_LIMIT_TRIES = 3, IP_LIMIT_WAIT_MS = 3000;
+  function radeIpLimit(reason) { return /per IP/i.test(reason || ''); }
+  function radeReason(r, status) {
+    var t = (r && r.reason) || ('server answered ' + status);
+    return radeIpLimit(t) ? t + '. Close other tabs or devices using this receiver and try again' : t;
+  }
   function radeStatus(text, cls) {
     var s = document.getElementById('radestatus');
     if (s) { s.textContent = text || ''; s.className = 'radestatus' + (cls ? ' ' + cls : ''); }
   }
   function radeButtons() {
-    ['L', 'U'].forEach(function (k) {
+    [1, 2].forEach(function (k) {
       var b = document.getElementById('btn-RADE' + k);
       if (!b) return;
-      var on = rade.side === (k === 'L' ? 'lsb' : 'usb');
+      var on = !!rade.side && rade.ver === k;
       b.classList.toggle('btn-selected', on);
       b.classList.toggle('rade-sync', on && !!rade.sigTimer);
     });
@@ -966,13 +984,17 @@
     }
   }
   function radeFreqHz() { return Math.round((window.freq || 0) * 1000); }
-  // RADE V1 occupies 700-2200 Hz of the audio band (1500 Hz): the decoder's session and
-  // the filter shown on this page both use that passband
+  // RADE V1 occupies 700-2200 Hz of the audio band (1500 Hz); V2 is about 820 Hz wide
+  // around the same centre, 1500 Hz. The decoder's session and the filter shown on this
+  // page both use the V1 passband, which holds either
   var RADE_LO_HZ = 700, RADE_HI_HZ = 2200;
+  function radeName(side) { return 'RADE' + rade.ver + ' ' + (side || rade.side).toUpperCase(); }
+  function radeWaiting(side) { return radeName(side) + ': waiting for a RADE signal…'; }   // status line
   function radeBW(side) { return side === 'usb' ? [RADE_LO_HZ, RADE_HI_HZ] : [-RADE_HI_HZ, -RADE_LO_HZ]; }
   // also true for the second Mode row (IQ, DRM): decoders stop for them as for RADE
   window.ubersdr_rade_active = function () { return !!rade.side || !!xm.kind; };
   window.ubersdr_rade_side = function () { return rade.side || null; };   // 'lsb' | 'usb' | null (station labels, decoders.js)
+  window.ubersdr_rade_ver = function () { return rade.ver; };              // 1 RADE1 | 2 RADE2
 
   // ── FreeDV Reporter window (shown while RADE is on) ────────────────────────
   // The same live list as UberSDR's FreeDV panel: stations reported to
@@ -1036,7 +1058,7 @@
       var tr = ev.button === 0 && ev.target.closest && ev.target.closest('tr.rr-tune');
       if (!tr) return;
       ev.preventDefault();
-      repTuneTo(Number(tr.dataset.hz));
+      repTuneTo(Number(tr.dataset.hz), tr.dataset.side, Number(tr.dataset.ver));
     });
     return p;
   }
@@ -1061,17 +1083,26 @@
     for (var i = 0; i < HAM_BANDS.length; i++) if (f >= HAM_BANDS[i][1] && f <= HAM_BANDS[i][2]) return HAM_BANDS[i];
     return null;
   }
-  function repTuneTo(hz) {
+  // The sideband to hear a station on, as UberSDR's own FreeDV panel (sidebandFor): what
+  // the station reports (FreeDV 3 does); else V2 is USB on every band, and V1 (or not
+  // known yet) LSB below 10 MHz except on 60 m
+  function repSide(u) {
+    if (u.sideband === 'USB') return 'usb';
+    if (u.sideband === 'LSB') return 'lsb';
+    if (u.mode === 'RADEV2') return 'usb';
+    return u.freq_hz >= 10000000 || (u.freq_hz >= 5250000 && u.freq_hz <= 5450000) ? 'usb' : 'lsb';
+  }
+  function repTuneTo(hz, stSide, stVer) {
     if (!(hz > 0)) return;
-    var f = hz / 1000, side = rade.side;
+    var f = hz / 1000, side = rade.side && (stSide || rade.side), ver = stVer || rade.ver;
     if (typeof window.setwaterfall === 'function' && window.bi) setwaterfall(band, f);
     setfreq(f);
     // Into another amateur band (the list shows all bands outside them) the band's mode
-    // goes in and switches RADE off: RADE stays on, on its sideband
+    // goes in and switches RADE off: RADE stays on, on the station's sideband
     // (the listener's own choice: past the page's band-mode guard, which ignores software
     // mode changes for a moment after a band change)
     if (side && window.ubersdr_listener_mode) window.ubersdr_listener_mode();
-    if (side && rade.side !== side) window.ubersdr_rade(side);
+    if (side && (rade.side !== side || rade.ver !== ver)) window.ubersdr_rade(side, ver);
     else if (side && String(window.mode).toLowerCase() !== side) {   // still on, but the band's mode went in
       var bw = radeBW(side);
       rade.switching = true;
@@ -1120,6 +1151,8 @@
       }
       var c = cell(u.callsign || '—');
       if (u.rx_only) { var ro = document.createElement('span'); ro.className = 'rr-rxo'; ro.textContent = 'RX'; c.appendChild(ro); }
+      var ver = /^RADEV([12])$/.exec(u.mode || '');            // the RADE version it uses
+      if (ver) { var vs = document.createElement('span'); vs.className = 'rr-rxo'; vs.textContent = 'V' + ver[1]; c.appendChild(vs); }
       cell(u.country || '—', 'rr-c');
       cell(u.distance_km != null ? String(Math.round(u.distance_km)) : '—');
       var fc = cell(u.freq_hz ? (u.freq_hz / 1000).toFixed(1) : '—');
@@ -1143,8 +1176,10 @@
       var maxHz = (window.bi && bi[window.band]) ? (bi[band].centerfreq + bi[band].samplerate / 2) * 1000 : 30e6;
       if (u.freq_hz > 0 && u.freq_hz <= maxHz) {
         tr.className += ' rr-tune';
-        tr.title = 'Tune to ' + (u.freq_hz / 1000).toFixed(1) + ' kHz';
+        tr.title = 'Tune to ' + (u.freq_hz / 1000).toFixed(1) + ' kHz ' + repSide(u).toUpperCase() + (ver ? ' (RADE V' + ver[1] + ')' : '');
         tr.dataset.hz = String(u.freq_hz);  // QSY: see repPanel
+        tr.dataset.side = repSide(u);
+        tr.dataset.ver = ver && ver[1] === '2' ? '2' : '1';
       }
       tb.appendChild(tr);
     });
@@ -1252,11 +1287,11 @@
   function radePlay(buf) {                 // one Opus frame (ArrayBuffer) → speaker
     if (!opusPlay(rade, buf)) return;
     rade.frames++;
-    if (!rade.sigTimer) { radeStatus('RADE ' + rade.side.toUpperCase() + ': decoding', 'sync'); }
+    if (!rade.sigTimer) { radeStatus(radeName() + ': decoding', 'sync'); }
     clearTimeout(rade.sigTimer);
     rade.sigTimer = setTimeout(function () {
       rade.sigTimer = null;
-      if (rade.side) radeStatus('RADE ' + rade.side.toUpperCase() + ': waiting for a RADE signal…');
+      if (rade.side) radeStatus(radeWaiting(rade.side));
       radeButtons();
     }, RADE_SIG_TIMEOUT_MS);
     radeButtons();
@@ -1267,11 +1302,11 @@
     rade.dx.send(JSON.stringify({ type: 'audio_extension_attach', extension_name: 'freedv', params: {} }));
   }
 
-  function radeConnect(side) {
+  function radeConnect(side, tries) {
     radeClose();
-    var gen = rade.gen, base = radeBase(), uuid = radeUUID(), bw = radeBW(side);
+    var gen = rade.gen, base = radeBase(), uuid = radeSessionId(), bw = radeBW(side);
     rade.uuid = uuid;
-    radeStatus('RADE ' + side.toUpperCase() + ': connecting…');
+    radeStatus(radeName(side) + ': connecting…');
     var x = new XMLHttpRequest();
     x.open('POST', base + '/connection', true);
     x.setRequestHeader('Content-Type', 'application/json');
@@ -1280,7 +1315,13 @@
       if (gen !== rade.gen) return;
       var r = null;
       try { r = JSON.parse(x.responseText); } catch (e) {}
-      if (x.status !== 200 || !r || !r.allowed) { radeFail((r && r.reason) || ('server answered ' + x.status)); return; }
+      if (x.status !== 200 || !r || !r.allowed) {
+        if (r && radeIpLimit(r.reason) && (tries || 0) < IP_LIMIT_TRIES) {
+          rade.retryTimer = setTimeout(function () { if (gen === rade.gen && rade.side) radeConnect(side, (tries || 0) + 1); }, IP_LIMIT_WAIT_MS);
+          return;
+        }
+        radeFail(radeReason(r, x.status)); return;
+      }
       var wsBase = base.replace(/^http/, 'ws');
       var q = 'user_session_id=' + uuid + '&frequency=' + radeFreqHz() + '&mode=' + side +
               '&bandwidthLow=' + bw[0] + '&bandwidthHigh=' + bw[1] + '&format=opus&muted=true';
@@ -1306,11 +1347,11 @@
           var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
           if (repMessage(m)) return;
           if (m.type === 'audio_extension_attached') {
-            radeStatus('RADE ' + side.toUpperCase() + ': waiting for a RADE signal…');
+            radeStatus(radeWaiting(side));
           } else if (m.type === 'audio_extension_error') {
             var err = m.error || 'decoder error';
             if (/too quickly|wait/i.test(err)) {       // restart cooldown (~2 s): try again once
-              radeStatus('RADE ' + side.toUpperCase() + ': starting…');
+              radeStatus(radeName(side) + ': starting…');
               rade.retryTimer = setTimeout(function () { radeAttach(gen, true); }, 2500);
             } else if (/no active audio session/i.test(err)) {
               rade.retryTimer = setTimeout(function () { radeAttach(gen, true); }, 1000);
@@ -1336,9 +1377,26 @@
     if (side) setTimeout(function () { if (!rade.side) radeStatus(''); }, 8000);
   }
 
-  // Button: RADEL / RADEU. Pressing the active one again switches RADE off.
-  window.ubersdr_rade = function (side) {
+  // V1's usual sideband on the tuned frequency
+  function rade1Side() { return repSide({ freq_hz: radeFreqHz() }); }
+  // Button RADE1: V1's usual sideband → the other one → off. Button RADE2: USB → off.
+  window.ubersdr_rade_btn = function (ver) {
+    if (ver === 2) { window.ubersdr_rade('usb', 2); return; }
+    var first = rade1Side(), other = first === 'usb' ? 'lsb' : 'usb';
+    if (!rade.side || rade.ver !== 1) window.ubersdr_rade(first, 1);
+    else if (rade.side === first) window.ubersdr_rade(other, 1);
+    else window.ubersdr_rade(rade.side, 1);                  // the active one again: off
+  };
+  // RADE on, on a sideband, as RADE1 or RADE2 (ver); the active one again switches it off.
+  window.ubersdr_rade = function (side, ver) {
     side = side === 'usb' ? 'usb' : 'lsb';
+    ver = ver === 2 ? 2 : 1;
+    if (rade.side === side && rade.ver !== ver) {            // RADE1 on USB ↔ RADE2: same decoder, runs on
+      rade.ver = ver;
+      radeStatus(rade.sigTimer ? radeName() + ': decoding' : radeWaiting(side), rade.sigTimer ? 'sync' : '');
+      radeButtons();
+      return;
+    }
     if (rade.side === side) {              // switch off: back to the normal filter of that sideband
       radeStop();
       if (typeof window.set_mode === 'function') set_mode(side);
@@ -1350,7 +1408,7 @@
       return;
     }
     xmStop();
-    rade.side = side;
+    rade.side = side; rade.ver = ver;
     var bw = radeBW(side);
     rade.switching = true;
     try {
@@ -1378,25 +1436,31 @@
     if (String(window.mode).toLowerCase() !== rade.side) radeStop();
     else radeButtons();
   }
+  // The plain button of the sideband RADE is on (USB with RADE2): the mode does not change,
+  // so radeFollowMode sees nothing; off here, before the button sets its usual filter
+  document.addEventListener('click', function (ev) {
+    var b = rade.side && ev.target && ev.target.closest && ev.target.closest('#btn-LSB, #btn-USB');
+    if (b) radeStop();
+  }, true);
   window.addEventListener('beforeunload', radeClose);
 
-  // Mobile page: RADEL / RADEU in the mode list. The page tunes the sideband with its
+  // Mobile page: RADE1 LSB / RADE1 USB / RADE2 in the mode list. The page tunes the sideband with its
   // own setmode_sel(), then sets the RADE passband; any other mode switches RADE off.
   window.addEventListener('load', function () {
     var sel = document.getElementById('modesel');
     if (document.getElementById('wfmode') || !sel || typeof window.setmode_sel !== 'function') return;
     var origSel = window.setmode_sel;
     window.setmode_sel = function (s) {
-      var v = s.value, m = /^RADE([LU])$/.exec(v);
+      var v = s.value, m = /^RADE([LU2])$/.exec(v);
       if (!m) { if (rade.side) radeStop(); return origSel.apply(this, arguments); }
-      var side = m[1] === 'L' ? 'lsb' : 'usb', bw = radeBW(side);
+      var side = m[1] === 'L' ? 'lsb' : 'usb', ver = m[1] === '2' ? 2 : 1, bw = radeBW(side);
       s.value = side.toUpperCase();
       rade.switching = true;
       try { origSel.call(this, s); } finally { rade.switching = false; }
       s.value = v;
       window.lo = bw[0] / 1000; window.hi = bw[1] / 1000;     // RADE passband
       try { send_soundsettings_to_server(); drawaxis(); } catch (e) {}
-      if (rade.side !== side) window.ubersdr_rade(side);
+      if (rade.side !== side || rade.ver !== ver) window.ubersdr_rade(side, ver);
       if (!rade.side) window.ubersdr_rade_onstop();          // did not start (e.g. audio not started yet)
     };
     window.ubersdr_rade_onstop = function () {                  // the list shows the plain sideband again
@@ -1408,16 +1472,16 @@
   });
 
   // ── Mode row 2: IQ, DRM (desktop; 2026-10-30) ───────────────────────────────
-  // The IQ and DRM buttons of the second row of Mode buttons (next to RADE V1), done as
+  // The IQ and DRM buttons of the second row of Mode buttons (next to RADE), done as
   // PhantomSDR-Plus does them:
   //   IQ        the receiver's raw I/Q (±6 kHz around the dial, 12 kHz complex): a main-UI
-  //             session (as RADE V1) in mode iq, lossless PCM (format=pcm-zstd, inflated
+  //             session (as RADE) in mode iq, lossless PCM (format=pcm-zstd, inflated
   //             with sv1btl/fzstd.js), played I left / Q right; Rec IQ saves it as a
   //             stereo 16-bit WAV (I left, Q right), as PhantomSDR-Plus's IQ recording.
   //   DRM       Digital Radio Mondiale, decoded on the server by UberSDR's drm audio
   //             extension (ubersdr-drm) on an IQ session; Opus frames as freedv's, plus
   //             JSON status frames (0x03: station, text, SNR) shown in the status line.
-  // Like RADE V1 the page's own WebSDR audio is silenced meanwhile, tuning follows, and
+  // Like RADE the page's own WebSDR audio is silenced meanwhile, tuning follows, and
   // any other Mode button (or a mode change by software) switches it off.
   var XM = {
     iq:    { label: 'IQ',      btn: 'btn-IQ',    mode: 'am',  lo: -6,   hi: 6 },
@@ -1544,19 +1608,19 @@
     }
     xmButtons();
   }
-  // Any other Mode button (CW … FM, RADE V1): off
+  // Any other Mode button (CW … FM, RADE): off
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('#moderow .btnMode');
-    if (!b || !xm.kind || b.id === XM[xm.kind].btn || /^btn-RADE[LU]$/.test(b.id)) return;
+    if (!b || !xm.kind || b.id === XM[xm.kind].btn || /^btn-RADE[12]$/.test(b.id)) return;
     if (b.closest('#decrow')) return;      // decoders stop it themselves (ubersdr_rade_stop)
     xmStop();
   }, true);
   window.addEventListener('beforeunload', xmClose);
 
   // ── IQ and DRM: a main-UI session in mode iq ──
-  function xmConnect(k) {
+  function xmConnect(k, tries) {
     xmClose();
-    var gen = xm.gen, base = radeBase(), uuid = radeUUID(), L = XM[k].label;
+    var gen = xm.gen, base = radeBase(), uuid = radeSessionId(), L = XM[k].label;
     xmStatus(L + ': connecting…');
     var go = function () {
       var x = new XMLHttpRequest();
@@ -1567,7 +1631,13 @@
         if (gen !== xm.gen) return;
         var r = null;
         try { r = JSON.parse(x.responseText); } catch (e) {}
-        if (x.status !== 200 || !r || !r.allowed) { xmFail((r && r.reason) || ('server answered ' + x.status)); return; }
+        if (x.status !== 200 || !r || !r.allowed) {
+          if (r && radeIpLimit(r.reason) && (tries || 0) < IP_LIMIT_TRIES) {
+            setTimeout(function () { if (gen === xm.gen && xm.kind === k) xmConnect(k, (tries || 0) + 1); }, IP_LIMIT_WAIT_MS);
+            return;
+          }
+          xmFail(radeReason(r, x.status)); return;
+        }
         var wsBase = base.replace(/^http/, 'ws');
         // IQ is heard: lossless PCM. DRM is the decoder's: the session stays muted.
         var q = 'user_session_id=' + uuid + '&frequency=' + radeFreqHz() + '&mode=iq' +
@@ -2447,7 +2517,7 @@
     if (!document.getElementById('wfmode')) return;   // desktop page only
     var s = document.createElement('script');
     s.type = 'module';
-    s.src = 'sv1btl/decoders.js?v=20261121fr2';
+    s.src = 'sv1btl/decoders.js?v=20261223rade12';
     s.onerror = function () { console.error('ubersdr-compat: could not load sv1btl/decoders.js'); };
     document.head.appendChild(s);
   });
@@ -2731,7 +2801,7 @@
       wwv: 'usb', wwvh: 'usb', fst4w: 'usb', msk144: 'usb', ale: 'usb',
       mfsk16: 'usb', mfsk32: 'usb', mfsk64: 'usb', dominoex: 'usb', thor: 'usb', throb: 'usb', hell: 'usb',
       feldhell: 'usb', mt63: 'usb', packet: 'usb', aprs: 'usb', radeu: 'usb', rade: 'usb', freedv: 'usb',
-      radel: 'lsb', morse: 'cw', sstv: 'sb', hfdl: 'bp', drm: 'bp' };
+      radel: 'lsb', rade2: 'usb', morse: 'cw', sstv: 'sb', hfdl: 'bp', drm: 'bp' };
     // The page's band plan for f (kHz): the amateur band's mode, else RW3PS's table
     // (modeperfreq in websdr-base.js, read without letting it change anything)
     function bandplanMode(f) {
@@ -4117,7 +4187,7 @@
     var el = document.getElementById('digi_info');
     if (!el) return;
     var t = (window.ubersdr_dec_label && window.ubersdr_dec_label()) ||
-            (rade.side ? 'RADE' : '') || (xm.kind ? XM[xm.kind].label : '');
+            (rade.side ? 'RADE' + rade.ver + (rade.ver === 1 ? (rade.side === 'usb' ? ' U' : ' L') : '') : '') || (xm.kind ? XM[xm.kind].label : '');
     if (el.textContent !== t) el.textContent = t;
   }
   setInterval(function () { try { digiLabel(); } catch (x) {} }, 400);

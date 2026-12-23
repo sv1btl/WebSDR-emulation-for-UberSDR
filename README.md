@@ -1,6 +1,6 @@
 # SV1BTL WebSDR layout for UberSDR — installation and user guide
 
-websdr_sv1btl version 6.0.0 (2026-11-21) · by SV1BTL · based on RW3PS's WebSDR template
+websdr_sv1btl version 7.0 (2026-12-23) · by SV1BTL · based on RW3PS's WebSDR template
 
 (This is the version of this layout, not of UberSDR, which has its own version numbers.)
 
@@ -36,8 +36,8 @@ restyled by RW3PS, adapted to UberSDR's Opus sound engine, with extras such as:
   7205–7605 AM…; amateur bands from the band table, the rest from the page's band-plan
   table, `modeperfreq` in `websdr-base.js`). A running decoder stops; outside both it
   zooms ±100 kHz as before;
-- more **Mode buttons** on the one Mode line: **RADE V1** (FreeDV digital voice, **RADEL**
-  and **RADEU**), decoded by UberSDR's own FreeDV extension; **IQ** (the raw I/Q, with
+- more **Mode buttons** on the one Mode line: **RADE1** and **RADE2**
+  (FreeDV digital voice, RADE V1 and V2), decoded by UberSDR's own FreeDV extension; **IQ** (the raw I/Q, with
   PhantomSDR-Plus's IQ demodulators and IQ recording) and **DRM** (decoded by UberSDR,
   with PhantomSDR-Plus's DRM schedule);
 - the desktop page **fits the browser window**: it is scaled to the window's width, from
@@ -118,7 +118,7 @@ updates do not touch them, and uninstalling brings back UberSDR's own page.
   page before installing.
 - `python3` and `docker` on the host. Both are already there on a normal UberSDR machine.
 - For the **RADE** buttons (optional): UberSDR's FreeDV extension (standard in current
-  UberSDR) and `server.enable_cors: true` in its `config.yaml`. See section 6.
+  UberSDR; RADE V2 needs an UberSDR image of 2026-12-23 or later) and `server.enable_cors: true` in its `config.yaml`. See section 6.
 
 ## 2. Quick install
 
@@ -241,10 +241,10 @@ The labels on the frequency scale (broadcast stations, FT8, beacons…) come fro
   tunes the dial to 517.50 and the display shows 518.00.
 - The mode can also be a **PhantomSDR-Plus `markers.json` mode**, written the same way:
   `ft8`, `ft4`, `ft2`, `js8`, `wspr`, `sstv`, `fax`, `navtex`, `sitor`, `rtty`, `rtty-wx`, `rtty-nav`,
-  `psk31`, `psk63`, `psk125`, `qpsk31`, `qpsk63`, `qpsk125`, `olivia`, `contestia`, `aprs`, `radel`, `radeu`, `morse`, `hfdl`, `drm`, `dsc`, `selcall`, `time`, `dcf77`, `msf`, `rwm`, `wwv`, `wwvh`, `ale`, `fst4w`, `msk144`. Then the mode alone
+  `psk31`, `psk63`, `psk125`, `qpsk31`, `qpsk63`, `qpsk125`, `olivia`, `contestia`, `aprs`, `radel`, `radeu`, `rade2`, `morse`, `hfdl`, `drm`, `dsc`, `selcall`, `time`, `dcf77`, `msf`, `rwm`, `wwv`, `wwvh`, `ale`, `fst4w`, `msk144`. Then the mode alone
   decides what a click does, whatever the text says: `147.3rtty-wx DWD DDH47` starts
   SERVICES on Weather RTTY, `2174.5sitor SITOR MSI` SERVICES on Maritime FSK / SITOR,
-  `7087radel FreeDV` RADE on LSB, `77.5morse DCF77` CW with its decoder, `2986hfdl`
+  `7087radel FreeDV` RADE1 on LSB (`radeu`: RADE1 on USB, `rade2`: RADE2), `77.5morse DCF77` CW with its decoder, `2986hfdl`
   the HFDL decoder, `8414.5dsc` SERVICES on DSC (the label is the DSC frequency, the dial
   goes 1.7 kHz below) and `77.5dcf77` the time-signal decoder on DCF77. As in PhantomSDR-Plus, an `ale` label on an
   amateur (HFLINK) channel opens FLDIGI's ALE 2G HAM, on any other channel SERVICES' ALE 2G. DRM takes AM (`3205drm`); the DRM button then decodes it.
@@ -342,14 +342,23 @@ number after `ubersdr-compat.js` in both `websdr-head.html` and `mobile-controls
 
 ### RADE (FreeDV digital voice)
 
-The **RADEL** and **RADEU** buttons in the Mode row decode RADE V1 on the lower or upper
-sideband, with a 700–2200 Hz passband (1500 Hz, the width of a RADE signal; the
-**1.50 kHz** filter button, first in the LSB and USB filter presets, lights up). Pressing
-the lit button again, or any other mode button, switches it off.
+Two buttons in the Mode row decode RADE, one for each version:
+
+- **RADE1**, for RADE V1 (FreeDV 2). The first press takes V1's usual sideband: LSB below
+  10 MHz (USB on 60 m), USB above. A second press takes the other sideband, a third
+  switches it off. The status line and the S-meter frame show the one in use (RADE1 L,
+  RADE1 U).
+- **RADE2**, for RADE V2 (FreeDV 3), which is on USB on every band. Pressing it again
+  switches it off.
+
+Any other mode button also switches RADE off. The filter is 700–2200 Hz for both (V2,
+about 820 Hz wide, sits in the middle of it; the **1.50 kHz** filter button, first in the
+LSB and USB filter presets, lights up). UberSDR's decoder listens for both versions at
+once, so on the right sideband either button also decodes the other version.
 
 UberSDR decodes RADE on the server, with its FreeDV extension (`freedv-ka9q`). That
 extension can only work on a session of UberSDR's own interface, not on a WebSDR
-(port 8901) one. So when a listener presses RADEL or RADEU, their browser:
+(port 8901) one. So when a listener presses RADE1 or RADE2, their browser:
 
 1. registers a session with UberSDR's main web server (`mainServer` in `station.js`);
 2. opens an audio session there on the same frequency in LSB or USB, muted, so no audio
@@ -361,14 +370,15 @@ Tuning on the page is followed. A status line under the Mode row shows "waiting 
 RADE signal…" or "decoding", and the lit button turns green while voice is decoded.
 
 Below it, a small **FreeDV Reporter** window lists the stations reported to FreeDV
-Reporter on the band you are on, as in UberSDR's own FreeDV panel: callsign, country,
+Reporter on the band you are on, as in UberSDR's own FreeDV panel: callsign (with V1 or
+V2, the version it uses), country,
 distance, frequency (a green dot when you are on it), message, TX and last RX. Stations
 transmitting now come first (red TX badge), then those that transmitted most recently;
-the TX column shows how long ago ("3m", "2h"). Clicking a station tunes to it (RADE
-stays on, also when the station is on another band). The window shows four rows at a
+the TX column shows how long ago ("3m", "2h"). Clicking a station tunes to it, on its
+sideband and with the button of its version (RADE stays on, also when the station is on another band). The window shows four rows at a
 time and scrolls for more.
 
-On the **mobile page**, RADEL and RADEU are at the end of the mode list, with the same
+On the **mobile page**, **RADE1 LSB**, **RADE1 USB** and **RADE2** are at the end of the mode list, with the same
 status line under the buttons (the reporter window is on the desktop page only).
 
 Things to know:
@@ -381,7 +391,7 @@ Things to know:
   (port 8901) contacts another address. The installer warns if it is off.
 - **Each RADE listener uses one more UberSDR session** and one FreeDV decoder
   (`freedv_extension.max_users` in `config.yaml`, 15 by default).
-- The decoder reads the sideband when it starts, so switching between RADEL and RADEU
+- The decoder reads the sideband when it starts, so changing the sideband
   restarts it. UberSDR allows one restart every 2 seconds; the page waits and retries.
 
 ### IQ and DRM
@@ -828,8 +838,10 @@ offers to remove the WebSDR relay container, if there is one.
 | Phones don't get the mobile page | Open `/m.html?mobile` once; that clears a saved "desktop version" choice. |
 | Audio or extras stopped after an UberSDR update | Run the check script (section 7). |
 | RADE says "RADE unavailable: cannot reach …" | `mainServer` in `station.js` is wrong or not reachable from outside, or `server.enable_cors` is off (section 6). |
-| RADE stays on "waiting for a RADE signal…" | Nobody is transmitting RADE there right now. Common RADE frequencies: 7177 kHz LSB, 14236 kHz USB. |
+| RADE says "RADE unavailable: Maximum unique users per IP reached …" | UberSDR's limit per address, `server.max_sessions_ip`. RADE, IQ and DRM count as one listener besides the page, so it must be at least 2. The page retries for a few seconds; then close other tabs or devices at the same address that use the receiver. |
+| RADE stays on "waiting for a RADE signal…" | Nobody is transmitting RADE there right now, or the sideband is wrong: V2 is on USB on every band, V1 on LSB below 10 MHz (USB on 60 m). A common RADE frequency is 14236 kHz USB; the FreeDV Reporter window shows where stations are now. |
 | A "PhantomSDR-Plus — installation report" says `Subproject exists but has no meson.build file` | That report comes from the installer of **PhantomSDR-Plus** (`/opt/PhantomSDR-Plus/install.sh`), a separate WebSDR server. websdr_sv1btl doesn't need it: this package installs no PhantomSDR-Plus and compiles nothing, so the error can be ignored (and `/opt/PhantomSDR-Plus` deleted). If you do run PhantomSDR-Plus, download its fixed `install.sh` from [github.com/sv1btl/PhantomSDR-Plus](https://github.com/sv1btl/PhantomSDR-Plus) and run it again. |
+| `install.sh` says `cat: …/websdr-controls.html: No such file or directory` and `ERROR: cannot write …`, or "the package is incomplete" | A file is missing from your copy of the package (`git status` shows it as "deleted"). Installers older than 2026-11-23 then left that file empty on the live page. Restore the package with `git checkout -- websdr_sv1btl && git pull` (or download it again) and run `bash install.sh` again. Each run saves a backup; only the first one holds the old file. |
 | Something else | Open the page with `?ubersdr_debug` at the end of the address (`http://…:8901/?ubersdr_debug`). Script errors then appear in a red panel at the bottom; please include them in a report at [github.com/sv1btl/WebSDR-emulation-for-UberSDR/issues](https://github.com/sv1btl/WebSDR-emulation-for-UberSDR/issues). |
 
 ## 12. Settings for advanced users

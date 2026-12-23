@@ -2468,7 +2468,7 @@ const LABEL_MODES = [[/\bFT8\b/i, 'ft8'], [/\bFT4\b/i, 'ft4'], [/\bFT2\b/i, 'ft2
   [/\bDSC\b/i, 'dsc'], [/\bSELCALL\b/i, 'selcall'], [/\bFST4W\b/i, 'fst4w'], [/\bMSK144\b/i, 'msk144'], [/\bALE(?: ?2G)?\b/i, 'ale']];
 // A label from a markers.json mode (data-dec, set by ubersdr-compat.js fetchdx) names its
 // decoder outright, as PhantomSDR-Plus's MARKER_DECODERS: [decoder, FLDIGI list entry,
-// MFSK sub-mode]. 'rade' = UberSDR's RADE V1 (RADEL lower, the rest upper sideband).
+// MFSK sub-mode]. 'rade' = UberSDR's RADE V1/V2 (RADEL lower, the rest upper sideband; RADE2 = the RADE2 button).
 // MORSE has none here: its label sets CW, which opens the CW decoder by itself.
 const MARKER_MODES = { FT8: ['ft8'], FT4: ['ft4'], FT2: ['ft2'], JS8: ['js8'], WSPR: ['wspr'], SSTV: ['sstv'],
   FAX: ['fax'], WEFAX: ['fax'], NAVTEX: ['navtex'], SITOR: ['maritime'], RTTY: ['rtty', 'ham'],
@@ -2481,7 +2481,7 @@ const MARKER_MODES = { FT8: ['ft8'], FT4: ['ft4'], FT2: ['ft2'], JS8: ['js8'], W
   FELDHELL: ['modem', 'hell'], MT63: ['modem', 'mt63'], PACKET: ['packet', 'packet'], APRS: ['packet', 'aprs'],
   HFDL: ['hfdl'], DSC: ['dsc'], SELCALL: ['selcall'], TIME: ['time'], DCF77: ['time', null, 'dcf77'], MSF: ['time', null, 'msf'],
   RWM: ['time', null, 'rwm'], WWV: ['time', null, 'wwv'], WWVH: ['time', null, 'wwv'], FST4W: ['fst4w'], MSK144: ['msk144'], ALE: ['ale'],
-  RADEL: ['rade', 'lsb'], RADEU: ['rade', 'usb'], RADE: ['rade', 'usb'], FREEDV: ['rade', 'usb'] };
+  RADEL: ['rade', 'lsb'], RADEU: ['rade', 'usb'], RADE2: ['rade', 'usb', 2], RADE: ['rade', 'usb'], FREEDV: ['rade', 'usb'] };
 let labelVariant = null;              // the FLDIGI list entry a label names (modems, packet, Amateur RTTY)
 let labelSub = null;                  // its MFSK sub-mode, from a marker mode (MFSK32…)
 function labelMode(html) {
@@ -2536,11 +2536,11 @@ document.addEventListener('click', (e) => {
   let k = labelMode(lab.innerHTML);
   if (!k) { if (st.on) stop(true); return; }
   if (k === 'ale') k = aleTarget(Number(W.ubersdr_label_khz) || dialKHz());   // HAM (FLDIGI) or SERVICES
-  if (k === 'rade') {                           // RADE V1: on the label's sideband (setfreqm has set it)
+  if (k === 'rade') {                           // RADE: on the label's sideband (setfreqm has set it)
     if (st.on) stop(true);
-    const side = labelVariant;
+    const side = labelVariant, ver = labelSub === 2 ? 2 : 1;
     setTimeout(() => {
-      try { if (W.ubersdr_rade && (!W.ubersdr_rade_side || W.ubersdr_rade_side() !== side)) W.ubersdr_rade(side); }
+      try { if (W.ubersdr_rade && (!W.ubersdr_rade_side || W.ubersdr_rade_side() !== side || W.ubersdr_rade_ver() !== ver)) W.ubersdr_rade(side, ver); }
       catch (err) { console.error('decoders: label RADE', err); }
     }, 0);
     return;
