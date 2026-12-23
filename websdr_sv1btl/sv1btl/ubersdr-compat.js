@@ -37,6 +37,24 @@
   var START_KHZ = Number(STN.startKHz) || 7120, START_MODE = String(STN.startMode || 'lsb').toLowerCase();
   var POS_KEY = 'ubersdr_last';
 
+  // Until 2026-12-24 the RADE filter (0.70-2.20 kHz) was saved here and in the band memory
+  // as if the listener had chosen it, and came back without RADE: dropped once per browser.
+  (function () {
+    try {
+      if (localStorage.getItem('ubersdr_radefix')) return;
+      var isRade = function (r) { return r && Math.min(Math.abs(r.lo), Math.abs(r.hi)) === 0.7 && Math.max(Math.abs(r.lo), Math.abs(r.hi)) === 2.2; };
+      var p = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+      if (isRade(p)) {
+        if (p.lo < 0) { p.lo = -2.76; p.hi = -0.15; } else { p.lo = 0.15; p.hi = 2.76; }
+        localStorage.setItem(POS_KEY, JSON.stringify(p));
+      }
+      var b = JSON.parse(localStorage.getItem('ubersdr_bandmem') || '{}') || {};
+      for (var k in b) if (isRade(b[k])) { delete b[k].lo; delete b[k].hi; b[k].m = null; }
+      localStorage.setItem('ubersdr_bandmem', JSON.stringify(b));
+      localStorage.setItem('ubersdr_radefix', '1');
+    } catch (e) {}
+  })();
+
   // Saved position, or null: { nom: kHz as displayed, mode: 'LSB'…, lo, hi }
   window.ubersdr_lastpos = function () {
     try {
@@ -48,6 +66,8 @@
   };
   var posTimer = null;
   window.ubersdr_savepos = function (nom, mode, lo, hi) {
+    var u = radeUsual(nom);                // RADE on: its filter is not the listener's own
+    if (u) { mode = u.m; lo = u.lo; hi = u.hi; }
     clearTimeout(posTimer);                // tuning by drag/wheel changes fast; save when it settles
     posTimer = setTimeout(function () {
       try {
@@ -805,6 +825,8 @@
   }
   function bandRemember(fk, mo, l, h) {        // called on every retune, mode and filter change (savePos)
     if (bandMemHold || !(fk > 0)) return;      // not halfway through a band button
+    var u = radeUsual(fk);
+    if (u) { mo = u.m; l = u.lo; h = u.hi; }
     for (var i = 0; i < HAM_BANDS.length; i++)
       if (fk >= HAM_BANDS[i][1] && fk <= HAM_BANDS[i][2]) {
         bandMem[bandMemKey(HAM_BANDS[i])] = { f: Math.round(fk * 100) / 100, m: String(mo).toUpperCase(), lo: l, hi: h };
@@ -1218,8 +1240,40 @@
     rade.dec = null; rade.decSR = rade.decCh = 0; rade.next = 0;
   }
 
+  // The usual filter of a mode: the page's default or the preset the listener chose for it.
+  // The RADE width itself (the 1.50 kHz preset) does not count: the default instead.
+  function radeUsualFilter(m) {
+    if (!document.getElementById('wfmode'))                   // mobile page: as its setmode_sel()
+      return { USB: [0.1, 2.7], LSB: [-2.7, -0.1], CW: [0.55, 0.95], AM: [-3.5, 3.5], FM: [-7, 7] }[m] || [0.1, 2.7];
+    if (window.usblo === RADE_LO_HZ / 1000 && window.usbhi === RADE_HI_HZ / 1000) { window.usblo = 0.15; window.usbhi = 2.76; }
+    if (window.lsblo === -RADE_HI_HZ / 1000 && window.lsbhi === -RADE_LO_HZ / 1000) { window.lsblo = -2.76; window.lsbhi = -0.15; }
+    var k = m.toLowerCase();
+    return [window[k + 'lo'], window[k + 'hi']];
+  }
+  // The band's usual mode (outside the amateur bands: the sideband in use)
+  function radeUsualMode(fk) {
+    return (window.ubersdr_bandmode && window.ubersdr_bandmode(fk)) || String(window.mode).toUpperCase();
+  }
+  // While RADE is on: what to remember for this frequency in place of its filter; else null
+  function radeUsual(fk) {
+    if (!rade || !(rade.side || rade.switching)) return null;
+    var m = radeUsualMode(fk), f = radeUsualFilter(m);
+    return { m: m, lo: f[0], hi: f[1] };
+  }
+  // RADE switched off or failed: the band's usual mode with its usual filter, dial kept,
+  // as when a decoder stops (decoders.js)
+  function radeRestore() {
+    var m = radeUsualMode(typeof window.nominalfreq === 'function' ? nominalfreq() : window.freq);
+    radeUsualFilter(m);
+    if (window.ubersdr_listener_mode) window.ubersdr_listener_mode();   // past the band-mode guard
+    var sel = document.getElementById('modesel');
+    if (document.getElementById('wfmode')) { if (typeof window.set_mode === 'function') set_mode(m.toLowerCase()); }
+    else if (sel && typeof window.setmode_sel === 'function') { sel.value = m; window.setmode_sel(sel); }
+  }
+
   function radeStop() {
     if (!rade.side) return;
+    radeUsualFilter('USB');                // the USB / LSB button that may follow: not the RADE width
     radeClose();
     rade.side = null;
     radeStatus('');
@@ -1374,7 +1428,10 @@
     radeButtons();
     if (window.ubersdr_rade_onstop) window.ubersdr_rade_onstop();
     try { document.getElementById('btn-' + window.mode).classList.add('btn-selected'); } catch (e) {}
-    if (side) setTimeout(function () { if (!rade.side) radeStatus(''); }, 8000);
+    if (side) {
+      radeRestore();
+      setTimeout(function () { if (!rade.side) radeStatus(''); }, 8000);
+    }
   }
 
   // V1's usual sideband on the tuned frequency
@@ -1397,9 +1454,9 @@
       radeButtons();
       return;
     }
-    if (rade.side === side) {              // switch off: back to the normal filter of that sideband
+    if (rade.side === side) {              // switch off: the band's usual mode and filter
       radeStop();
-      if (typeof window.set_mode === 'function') set_mode(side);
+      radeRestore();
       return;
     }
     if (!window.soundapplet || !window.soundapplet._audioCtx) {
@@ -1461,7 +1518,7 @@
       window.lo = bw[0] / 1000; window.hi = bw[1] / 1000;     // RADE passband
       try { send_soundsettings_to_server(); drawaxis(); } catch (e) {}
       if (rade.side !== side || rade.ver !== ver) window.ubersdr_rade(side, ver);
-      if (!rade.side) window.ubersdr_rade_onstop();          // did not start (e.g. audio not started yet)
+      if (!rade.side) { window.ubersdr_rade_onstop(); radeRestore(); }   // did not start (e.g. audio not started yet)
     };
     window.ubersdr_rade_onstop = function () {                  // the list shows the plain sideband again
       var cur = String(window.mode || '').toUpperCase();
